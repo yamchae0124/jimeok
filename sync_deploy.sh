@@ -41,6 +41,7 @@ ALLOW=(
   "index.html"
   "map_leaflet.html"
   "exporter.js"
+  "rail_kr.js"
   "map_data.js"
   "transit.js"
   "infra.js"
@@ -72,6 +73,7 @@ for f in "${ALLOW[@]}"; do
   cp -f "$f" "$DEPLOY/$f"
   echo "  ✓ $f"
 done
+: > "$DEPLOY/roads.js"
 
 # ── 레벨 B: regions/ 미러 (index.json + regions/<lawd>/map_data.js) ──
 # build_hub.py 산출물. 없으면 레벨 A만 동기화 (허브는 fetch 실패 상태로 안내).

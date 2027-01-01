@@ -60,7 +60,8 @@
   function srcLine(ctx) {
     var D = md();
     return "출처: 국토교통부 실거래가 (기준 " +
-      ((ctx && ctx.generatedAt) || (D && D.meta && D.meta.generated_at) || "") + ")";
+      ((ctx && ctx.generatedAt) || (D && D.meta && D.meta.generated_at) || "") + ")" +
+      (baseKeyNow() === "clean" ? " · " + basemaps().clean.attr : "");
   }
   function r1(x) { return Math.floor(x * 10 + 0.5) / 10; }   // half-up 소수1자리 (T9/T11 동일)
   function fmt1(x) {
@@ -115,7 +116,7 @@
     // 방어적 재확인: report-mode 중에도 베이스맵이 비CORS면 차단 (진입 후 수동 전환 케이스)
     var bms = basemaps(), key = baseKeyNow();
     if (bms && key && bms[key] && bms[key].cors === false) {
-      toast("캡처는 표준·다크·미니멀·위성에서만");
+      toast("캡처는 깔끔·표준·다크·미니멀·위성에서만");
       return false;
     }
     return true;
@@ -126,6 +127,9 @@
     if (typeof window.html2canvas !== "function") throw new Error("html2canvas 미로드");
     var el = document.getElementById("map");
     if (!el) throw new Error("#map 요소 없음");
+    if (baseKeyNow() === "clean" && window.cleanMapReady) {
+      await Promise.race([window.cleanMapReady, settle(4000)]);
+    }
     await settle(140);   // report-mode invalidateSize(60ms)+아이콘 스케일 정착 대기
     var m = mapInst(), bounds = null;
     if (m && typeof m.getBounds === "function") {

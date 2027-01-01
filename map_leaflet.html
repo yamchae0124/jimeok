@@ -230,6 +230,8 @@
   .leaflet-tooltip.admin-label.sido { color: #8a6d3b; font-size: 13px; }
   .leaflet-tooltip.admin-label.sgg  { color: #1f6bbd; font-size: 14px; }
   .leaflet-tooltip.admin-label.emd  { color: #2f855a; font-size: 12px; }
+  #map.base-clean .admin-label { color:#8B95A1; }
+  #map.base-clean .behind-cluster { visibility:hidden; }
   .leaflet-tooltip.district-label.here { box-shadow: 0 0 0 2px var(--sem-risk), 0 1px 4px rgba(0,0,0,.35); }
   #map.zoom-far .leaflet-tooltip.district-label { display: none; }
 
@@ -412,6 +414,12 @@
     #basemapCtl button { padding: 6px 9px; font-size: 11px; }
     #commutePanel { left: 10px; bottom: auto; top: 64px; }
     .legend ~ #commutePanel { top: auto; }
+  }
+  @media (max-width: 499px) {
+    #basemapCtl { right: 8px; }
+    #basemapCtl button { flex: 1; padding-inline: 0; }
+    #reportBtn { top: 48px; }
+    .legend { top: 88px; }
   }
 </style>
 </head>
@@ -622,7 +630,8 @@
     <div id="guide"><div class="card" id="guideCard"></div></div>
     <div id="reportBtn" title="패널을 숨기고 캡처용 화면으로 전환합니다">📷 보고서 모드</div>
     <div id="basemapCtl" title="베이스맵 스타일">
-      <button data-base="voyager" class="active">표준</button>
+      <button data-base="clean" class="active">깔끔</button>
+      <button data-base="voyager">표준</button>
       <button data-base="osm">상세</button>
       <button data-base="dark">다크</button>
       <button data-base="sat">위성</button>
@@ -647,8 +656,8 @@
       <div class="row txt"><span class="sw" style="background:rgba(31,107,189,.45);border:1px solid #1f6bbd"></span> 개발지구(공공주택·도시개발)</div>
       <div class="row txt"><span class="sw" style="background:rgba(221,107,32,.45);border:1px solid #dd6b20"></span> 주거환경개선지구</div>
       <div class="row txt"><span class="sw" style="background:#7c3aed"></span> LH 공급공고</div>
-      <div class="row txt"><span class="ln" style="border-top-color:#1aa64b"></span> 지하철 노선</div>
-      <div class="row txt"><span class="ln" style="border-top-color:#ff8c1a"></span> 고속도로·간선</div>
+      <div id="lgSubway" class="row txt"><span class="ln" style="border-top-color:#1aa64b"></span> 지하철 노선</div>
+      <div id="lgHighway" class="row txt"><span class="ln" style="border-top-color:#ff8c1a"></span> 고속도로·간선</div>
       <div id="legendGdc" style="display:none;margin-top:6px;border-top:1px solid var(--hairline);padding-top:6px"></div>
       <div class="row txt" style="margin-top:4px;color:var(--ink-4)" id="legendNote">숫자 = 전용 평당가(만원)</div>
     </div>
@@ -739,15 +748,21 @@ function dealMode(){ const r = document.querySelector("input[name=dealMode]:chec
 function dataset(){ return dealMode() === "jeonse" ? JEONSE : D.trades; }
 
 function showGuide(html){ $("guide").classList.add("show"); $("guideCard").innerHTML = html; }
+// 거래와 중심점이 모두 없는 두 번들은 전국 철도 자료의 광주송정역·병점역에서 연다.
+const railCenter = {
+  "29200": {lat:35.13762, lng:126.79162},
+  "41590": {lat:37.20647, lng:127.03335}
+}[window.__JIMEOK_REGION__];
 function boot(){
   if(!D || !D.meta){ return showGuide(`<h2>데이터가 없습니다</h2><p><code>python switch_region.py "주소" 법정동코드</code> 한 줄로 전체 파이프라인을 실행하세요.</p>`); }
-  if(!D.meta.center){ return showGuide(`<h2>지도 중심 좌표가 없습니다</h2><p>사업지 핀 지오코딩 실패로 보입니다. <code>python build_map.py</code>를 다시 실행하세요.</p>`); }
+  if(!D.meta.center && !railCenter){ return showGuide(`<h2>지도 중심 좌표가 없습니다</h2><p>사업지 핀 지오코딩 실패로 보입니다. <code>python build_map.py</code>를 다시 실행하세요.</p>`); }
   if(typeof L === "undefined"){ return showGuide(`<h2>지도 라이브러리를 못 불러왔습니다</h2><p>인터넷 연결을 확인하세요 (Leaflet CDN).</p>`); }
   initMap();
 }
 
 let map, aptLayer, markers = [], tierBounds = [], subwayLayer, highwayLayer, infraLayers = {}, districtLayer;
 let baseLayer = null, baseKey = "voyager";
+let cleanMap = null;
 // ── 강조 모드(클릭 하이라이트) 전용 레이어·인덱스·고정 스타일 (기획 §4-S4) ──
 let hlLayer = null;
 let hlIndex = new Map();   // key → {type:"circle", layer} | {type:"poly", poly, orig}
@@ -772,17 +787,102 @@ const CMP_DEFAULT_COLOR = "#0071E3";   // 신규 선택 기본색(단일) — �
 const CARTO_KEY = "cb1_29f7_1_e85607d4d01e6343b0abf86f";
 const BASEMAPS = {
   voyager: { url:"https://maps.wikimedia.org/osm-intl/{z}/{x}/{y}.png", attr:"© OpenStreetMap © Wikimedia", sub:"", maxZoom:19, cors:true },  // 2026-08-27 CARTO→Wikimedia (CARTO 워터마크)
+  clean: { url:`https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`, attr:"© OpenStreetMap contributors (ODbL) © CARTO · 아이콘 토스페이스 © 토스팀", sub:"abcd", maxZoom:20, cors:true },
   osm:     { url:"https://tile.openstreetmap.org/{z}/{x}/{y}.png", attr:"© OpenStreetMap contributors", sub:"abc", maxZoom:19, cors:true },   // 2026-08-27 ACAO=* 실측 → false→true
   dark:    { url:`https://{s}.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`, attr:"© OpenStreetMap © CARTO", sub:"abcd", maxZoom:20, cors:true },  // 2026-08-27 키 적용 — 워터마크 제거 실측
   sat:     { url:"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", attr:"Tiles © Esri · Maxar · Earthstar Geographics", sub:"", maxZoom:19, cors:true },
   minimal: { url:`https://{s}.basemaps.cartocdn.com/rastertiles/light_nolabels/{z}/{x}/{y}{r}.png?key=${CARTO_KEY}`, attr:"© OpenStreetMap © CARTO", sub:"abcd", maxZoom:20, cors:true },  // 2026-08-27 키 적용 — 워터마크 제거 실측
   terrain: { url:"https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", attr:"© OpenStreetMap, SRTM · © OpenTopoMap", sub:"abc", maxZoom:17, cors:false },
 };
+function tintCleanTile(ctx, size){
+  const image = ctx.getImageData(0, 0, size, size), rgb = image.data;
+  const mask = new Uint8Array(size * size);
+  for(let i=0, j=0; i<rgb.length; i+=4, j++){
+    const r=rgb[i], g=rgb[i+1], b=rgb[i+2];
+    mask[j] = +(g-r > 7 && g-b > 3);
+    const gray = (.299*r + .587*g + .114*b)*.65*.66 + 255*.34;
+    for(let k=0;k<3;k++) rgb[i+k] = gray + rgb[i+k]*.35*.66;
+  }
+  // 녹지 경계만 부드럽게 섞는다. 타일 가장자리는 끝 화소를 연장한다.
+  for(let j=0;j<mask.length;j++){
+    const x=j%size, a=j<size ? j : j-size, b=j+size<mask.length ? j+size : j;
+    const left=x ? 1 : 0, right=x<size-1 ? 1 : 0;
+    const mix=.72/16*(mask[a-left]+2*mask[a]+mask[a+right]+
+      2*(mask[j-left]+2*mask[j]+mask[j+right])+mask[b-left]+2*mask[b]+mask[b+right]);
+    if(!mix) continue;
+    const i=j*4;
+    rgb[i]+=(207-rgb[i])*mix; rgb[i+1]+=(230-rgb[i+1])*mix; rgb[i+2]+=(203-rgb[i+2])*mix;
+  }
+  ctx.putImageData(image,0,0);
+}
+function cleanTiles(b){
+  const tiles = L.tileLayer(b.url,{attribution:b.attr,subdomains:b.sub,maxZoom:b.maxZoom});
+  const pending=new WeakMap();
+  tiles.on("tileabort tileunload",({tile})=>{
+    const img=pending.get(tile);
+    if(!img) return;
+    pending.delete(tile);
+    img.onload=img.onerror=null;
+    img.removeAttribute("src");
+  });
+  // 소수 줌과 화면 배율에서 서로 따로 반올림되는 타일 가장자리를 1px 겹친다.
+  tiles.on("tileloadstart",({tile})=>{
+    const size=tiles.getTileSize();
+    tile.style.width=`${size.x+1}px`;
+    tile.style.height=`${size.y+1}px`;
+  });
+  tiles.createTile = function(coords, done){
+    const tile=document.createElement("canvas"), img=new Image();
+    const url=this.getTileUrl(coords);
+    pending.set(tile,img);
+    tile.complete=false;
+    function finish(error){
+      if(!pending.delete(tile)) return;
+      tile.complete=!error;
+      img.onload=img.onerror=null;
+      done(error,tile);
+    }
+    img.crossOrigin="anonymous";
+    img.onload=()=>{
+      if(!pending.has(tile)) return;
+      tile.width=tile.height=img.naturalWidth;
+      const ctx=tile.getContext("2d");
+      ctx.drawImage(img,0,0);
+      try { tintCleanTile(ctx,tile.width); }
+      catch { tile.style.filter="saturate(.35) contrast(.66) brightness(1.2)"; }
+      finish(null);
+    };
+    img.onerror=()=>{
+      if(!pending.has(tile)) return;
+      // 교차 출처가 막힌 경우에는 화소를 읽지 않고 표시만 한다.
+      img.removeAttribute("crossorigin");
+      img.onload=()=>{
+        if(!pending.has(tile)) return;
+        tile.style.backgroundImage=`url("${url}")`;
+        tile.style.backgroundSize="cover";
+        tile.style.filter="saturate(.35) contrast(.66) brightness(1.2)";
+        finish(null);
+      };
+      img.onerror=finish;
+      img.src=url;
+    };
+    img.src=url;
+    return tile;
+  };
+  return tiles;
+}
 function setBasemap(key){
   const b = BASEMAPS[key]; if(!b) return;
   if(baseLayer) map.removeLayer(baseLayer);
-  baseLayer = L.tileLayer(b.url, { attribution:b.attr, subdomains:b.sub||"abc", maxZoom:b.maxZoom }).addTo(map);
+  baseLayer = (key==="clean" ? cleanTiles(b) : L.tileLayer(b.url, { attribution:b.attr, subdomains:b.sub||"abc", maxZoom:b.maxZoom })).addTo(map);
+  const prev = baseKey;
   baseKey = key;
+  map.options.zoomSnap = key==="clean" ? .1 : 1;
+  if(prev==="clean" && key!=="clean" && !Number.isInteger(map.getZoom())){
+    map.setZoom(Math.round(map.getZoom()),{animate:false});
+  }
+  $("map").classList.toggle("base-clean",key==="clean");
+  if(cleanMap && (key==="clean" || prev==="clean")) cleanMap.switchBase();
   document.querySelectorAll("#basemapCtl button").forEach(btn => btn.classList.toggle("active", btn.dataset.base === key));
 }
 
@@ -792,7 +892,7 @@ function loadVisual(){ try{ return JSON.parse(localStorage.getItem(VK)) || {}; }
 const saveVisual = debounce(() => {
   try{
     localStorage.setItem(VK, JSON.stringify({
-      base: baseKey,
+      base: baseKey, cleanDefaultSeen: true,
       vInfra: $("vInfra").value, vMarker: $("vMarker").value,
       vSimple: $("vSimple").checked, vHl: $("vHl").checked,
       szIcon: $("szIcon").value, szLabel: $("szLabel").value,
@@ -1226,11 +1326,11 @@ function applyIconScale(v){
 }
 
 function initMap(){
-  const c = D.meta.center;
+  const c = D.meta.center || railCenter;
   map = L.map("map", { zoomControl: true, attributionControl: true }).setView([c.lat, c.lng], 14);
   hlLayer = L.layerGroup().addTo(map);   // 강조 링·폴리곤 스타일 전용 (aptLayer와 분리 — render 재실행에도 유지)
 
-  // 시각 설정 복원 (localStorage) — 키 없음·깨짐·항목 누락 = HTML 기본값(figma/pill/voyager/100%/10/강조OFF)
+  // 시각 설정 복원 (localStorage) — 키 없음·깨짐·항목 누락 = HTML 기본값(figma/pill/clean/100%/10/강조OFF)
   const saved = loadVisual();
   if(saved.vInfra) $("vInfra").value = saved.vInfra;
   if(saved.vMarker) $("vMarker").value = saved.vMarker;
@@ -1242,7 +1342,12 @@ function initMap(){
   document.documentElement.style.setProperty("--label-size", $("szLabel").value + "px");
   document.body.classList.toggle("v-simple", $("vSimple").checked);
 
-  setBasemap(BASEMAPS[saved.base] ? saved.base : "voyager");
+  if(!saved.cleanDefaultSeen){
+    saved.base="clean";
+    saved.cleanDefaultSeen=true;
+    try { localStorage.setItem(VK,JSON.stringify(saved)); } catch { /* 저장 차단 시 이번 화면만 적용 */ }
+  }
+  setBasemap(BASEMAPS[saved.base] ? saved.base : "clean");
   document.querySelectorAll("#basemapCtl button").forEach(b => b.addEventListener("click", () => { setBasemap(b.dataset.base); saveVisual(); }));
 
   $("title").textContent = (D.meta.region || "") + " 실거래가 지도";
@@ -1263,6 +1368,10 @@ function initMap(){
   competitors = loadCompetitors();        // 지역별 localStorage 복원 (키: jimeok.competitors.<lawd>)
   renderCmp();
   placeSite(D.meta.site);
+  try {
+    cleanMap = initCleanMap();
+    if(baseKey==="clean") cleanMap.switchBase();
+  } catch(error) { console.warn("깔끔 지도 초기화 실패",error); }
 
   $("fPeriod").addEventListener("change", render);
   $("fAge").addEventListener("change", render);
@@ -1588,6 +1697,362 @@ function drawAdmin(){
   ["읍면동","시군구","시도"].forEach(k => adminLayers[k] && adminLayers[k].bringToBack());
 }
 
+function trScale(){ const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--icon-scale")); return isFinite(v) && v > 0 ? v : 1; }
+// 전국 철도 자료의 o는 반 칸 단위다. 진행 방향 왼쪽으로 밀어 겹친 노선을 분리한다.
+function trOffsetSeg(seg, o, px){
+  const z = map.getZoom(), P = seg.map(c => map.project(c, z));
+  return seg.map((c, i) => {
+    const k = (o[i] || 0) / 2 * px;
+    if(!k) return c;
+    const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)];
+    let dx = b.x - a.x, dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    dx /= len; dy /= len;
+    return map.unproject(L.point(P[i].x + dy * k, P[i].y - dx * k), z);
+  });
+}
+// 선 위 일정 간격 자리(화면 px) — 글자 방향(뒤집히지 않게 -90~90°)과 굽은 정도
+function trAlong(pts, every, start, span){
+  const cum = [0];
+  for(let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + pts[i].distanceTo(pts[i - 1]));
+  const total = cum[cum.length - 1], out = [];
+  const at = d => {
+    let i = 1;
+    while(i < cum.length - 1 && cum[i] < d) i++;
+    const t = (d - cum[i - 1]) / Math.max(1e-9, cum[i] - cum[i - 1]);
+    return L.point(pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t, pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t);
+  };
+  for(let d = Math.max(start, span / 2); d <= total - span / 2; d += every){
+    const a = at(d - span / 2), b = at(d + span / 2), m = at(d);
+    let ang = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+    if(ang > 90) ang -= 180; else if(ang < -90) ang += 180;
+    let bend = Math.abs(Math.atan2(m.y - a.y, m.x - a.x) - Math.atan2(b.y - m.y, b.x - m.x)) * 180 / Math.PI;
+    if(bend > 180) bend = 360 - bend;
+    out.push({ x:m.x, y:m.y, ang, bend });
+  }
+  return out;
+}
+// 깔끔 탭은 전국 철도와 지역 도로를 화면에 걸친 구간만 그린다.
+function cleanSegments(items, field="p"){
+  const chunks=[];
+  for(const item of items || []){
+    const paths=field==="lp" ? item.lp ?? item.p : item[field];
+    for(const [i,path] of (paths || []).entries()){
+      for(let j=0;j<path.length-1;j+=96){
+        const part=path.slice(j,j+97);
+        chunks.push({item,path,part,offset:item.o?.[i]?.slice(j,j+97),bounds:L.latLngBounds(part)});
+      }
+    }
+  }
+  return chunks;
+}
+function cleanFacilities(data,z){
+  if(z<=12) return [];
+  const infra=window.INFRA_DATA || {}, points=[];
+  const bounds=map.getBounds().pad(.04);
+  function add(p,kind,name){
+    if(!bounds.contains([p.lat,p.lng])) return;
+    const {x,y}=map.latLngToContainerPoint([p.lat,p.lng]);
+    points.push({kind,name,x,y});
+  }
+  if($("tSubway").checked){
+    for(const p of data.stations || []){
+      add(p,"subway",p.name+(/역$/.test(p.name)?"":"역"));
+    }
+  }
+  for(const [kind,id] of Object.entries({school:"iSchool",dept:"iDept",stadium:"iStadium",gov:"iGov"})){
+    if(!$(id).checked) continue;
+    for(const p of infra[kind] || []) add(p,kind,kind==="school" ? shortSchoolName(p.name) : p.name);
+  }
+  return points;
+}
+
+// 점 자리는 먼저 모두 비워 둔다. 가격표 아래의 한 장짜리 캔버스에
+// 글자와 아이콘까지 그려서 PNG에서도 기울기와 기준점이 변하지 않게 한다.
+function cleanObstacles(){
+  const el=map.getContainer(), origin=el.getBoundingClientRect(), prices=[], fixed=[];
+  function rect(node){
+    const r=node.getBoundingClientRect();
+    if(!r.width || !r.height || r.right<=origin.left || r.left>=origin.right ||
+       r.bottom<=origin.top || r.top>=origin.bottom) return null;
+    return {x:r.left-origin.left,y:r.top-origin.top,right:r.right-origin.left,bottom:r.bottom-origin.top};
+  }
+  for(const badge of el.querySelectorAll(".aptmarker:not(.collapsed):not(.mk-dot), .clustermarker")){
+    const b=rect(badge);
+    if(!b) continue;
+    prices.push(b);
+  }
+  for(const node of document.querySelectorAll("#map .legend,.sitepin,.site-label,.radius-tag,.cmp-badge,.lh-pin,#basemapCtl,#reportBtn,#reportOverlay,#reportToast,.leaflet-control-zoom")){
+    const b=rect(node);
+    if(b && getComputedStyle(node).visibility==="visible") fixed.push(b);
+  }
+  for(const node of el.querySelectorAll(".admin-label,.district-label")){
+    const b=rect(node);
+    const hidden=!!b && [...prices,...fixed].some(c=>b.x<c.right && b.right>c.x && b.y<c.bottom && b.bottom>c.y);
+    node.classList.toggle("behind-cluster",hidden);
+    if(b && !hidden) fixed.push(b);
+  }
+  return {prices,fixed};
+}
+function cleanRoundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  if(typeof ctx.roundRect==="function"){
+    ctx.roundRect(x,y,w,h,r);
+    return;
+  }
+  r=Math.min(r,w/2,h/2);
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+function cleanLabels(data,paths,roads,z,scale,icons,group,canvas){
+  const {x:width,y:height}=map.getSize();
+  if(canvas.width!==width*2 || canvas.height!==height*2){
+    canvas.width=width*2; canvas.height=height*2;
+    canvas.style.cssText=`width:${width}px;height:${height}px;display:block`;
+  }
+  const ctx=canvas.getContext("2d");
+  ctx.setTransform(2,0,0,2,0,0);
+  ctx.clearRect(0,0,width,height);
+  ctx.textAlign="center"; ctx.textBaseline="middle"; ctx.lineJoin="round";
+  const font=getComputedStyle(document.documentElement).getPropertyValue("--font-base").trim() || "sans-serif";
+  const textScale=scale*Number($("szLabel").value)/10, iconScale=scale*trScale();
+  const boxes=[];
+  const box=(x,y,w,h)=>({x:x-w/2,y:y-h/2,right:x+w/2,bottom:y+h/2});
+  const {prices,fixed:blocked}=cleanObstacles();
+  const overlaps=(b,o)=>b.x<o.right+3 && b.right+3>o.x && b.y<o.bottom+3 && b.bottom+3>o.y;
+  const free=(b)=>b.x>=3 && b.y>=3 && b.right<=width-3 && b.bottom<=height-18 &&
+    !blocked.some(o=>overlaps(b,o)) && !prices.some(o=>overlaps(b,o));
+  function reserve(b,name){
+    blocked.push(b);
+    boxes.push({...b,name});
+  }
+  function circle(x,y,r,fill,edge,line){
+    ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fillStyle=fill; ctx.fill();
+    if(edge){ ctx.strokeStyle=edge; ctx.lineWidth=line; ctx.stroke(); }
+  }
+  function pill(x,y,name,size,fill,ink,edge,emoji,dx=0,dy=0,leader=null){
+    ctx.font=`700 ${size}px ${font}`;
+    const icon=icons && emoji ? 16*iconScale : 0;
+    const gap=icon ? icon+3 : 0;
+    const w=Math.ceil(ctx.measureText(name).width+gap+15), h=Math.max(size+9,icon+4);
+    const cx=x+dx+Math.sign(dx)*w/2, cy=y+dy;
+    const b=box(cx,cy,w+1.2,h+1.2);
+    if(!free(b)) return false;
+    reserve(b,name);
+    if(leader && (Math.abs(dx)>16 || Math.abs(dy)>16)){
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(cx-Math.sign(dx)*(w-h)/2,cy);
+      ctx.lineWidth=1.2;ctx.strokeStyle=leader;ctx.stroke();
+    }
+    cleanRoundRect(ctx,cx-w/2,cy-h/2,w,h,h/2);
+    ctx.fillStyle=fill;ctx.fill();
+    if(edge){ctx.lineWidth=1.2;ctx.strokeStyle=edge;ctx.stroke();}
+    ctx.fillStyle=ink;ctx.fillText(name,cx+gap/2,cy+.5);
+    if(icon){
+      ctx.font=`${icon}px "Tossface"`;
+      ctx.fillText(emoji,cx-w/2+7+icon/2,cy);
+    }
+    return b;
+  }
+  const styles={school:["🏫","#6B7684"],subway:["🚇","#3182F6"],
+    dept:["🛍","#F04452"],gov:["🏛","#A5803F"],stadium:["🏟","#1FA463"]};
+  const points=cleanFacilities(data,z);
+  const candidates=[[13,0],[-13,0],[0,-24],[0,24],[13,-20],[-13,-20],[13,20],[-13,20],
+    [14,-38],[-14,-38],[14,38],[-14,38],[30,-42],[-30,-42],[0,-46],[0,46],[40,-30],[-40,-30]];
+  for(const p of points) blocked.push(box(p.x,p.y,10*iconScale,10*iconScale));
+  const names=z>13 && !$("vSimple").checked;
+  if(names) for(const p of points){
+    const [emoji,color]=styles[p.kind];
+    // dx는 점에서 이름표의 가까운 끝까지, dy는 세로 중앙까지의 거리.
+    const limit=p.kind==="subway" ? 80 : 0;
+    const place=(dx,dy)=>pill(p.x,p.y,p.name,11*textScale,"white","#191F28","#D1D6DB",emoji,dx,dy,color);
+    if(candidates.some(([dx,dy])=>place(dx*Math.max(1,iconScale),dy*Math.max(1,textScale))) || !limit) continue;
+    let placed=false;
+    for(let r=20;r<=limit && !placed;r+=5){
+      const steps=4*Math.ceil(Math.PI*r/12);
+      for(let i=0;i<steps;i++){
+        const a=2*Math.PI*i/steps;
+        if(place(Math.round(r*Math.cos(a)),Math.round(r*Math.sin(a)))){ placed=true; break; }
+      }
+    }
+  }
+  for(const p of points) circle(p.x,p.y,3.4*iconScale,"white",styles[p.kind][1],2.2*iconScale);
+  function along(segments,road){
+    const placed=new Set();
+    for(const {item,part} of segments){
+      const name=item.n;
+      if(!name || placed.has(name)) continue;
+      const size=(road?9.5:10)*textScale;
+      ctx.font=`${road?600:700} ${size}px ${font}`;
+      const span=ctx.measureText(name).width+6;
+      const pts=part.map(ll=>map.latLngToContainerPoint(ll));
+      for(const {x,y,ang,bend} of trAlong(pts,road?12:36,span/2,span)){
+        if(road){
+          if(bend>22) continue;
+          const angle=ang*Math.PI/180,c=Math.abs(Math.cos(angle)),s=Math.abs(Math.sin(angle));
+          const b=box(x,y,span*c+(size+5)*s,span*s+(size+5)*c);
+          if(!free(b)) continue;
+          reserve(b,name);
+          ctx.save();ctx.translate(x,y);ctx.rotate(angle);
+          ctx.strokeStyle="white";ctx.lineWidth=3;ctx.strokeText(name,0,0);
+          ctx.fillStyle="#565E66";ctx.fillText(name,0,0);ctx.restore();
+        } else if(!pill(x,y,name,size,item.c,"white")) continue;
+        placed.add(name);
+        break;
+      }
+    }
+  }
+  if(!$("vSimple").checked && z>12) along(paths,false);
+  if(names) along(roads,true);
+  const icon=L.divIcon({html:canvas,className:"clean-labels",iconSize:[width,height],iconAnchor:[0,0]});
+  L.marker(map.containerPointToLatLng([0,0]),{icon,pane:"cleanNames",interactive:false,keyboard:false}).addTo(group);
+  return boxes;
+}
+
+function initCleanMap(){
+  let started=false, icons=false, index, frame=0;
+  const canvas=document.createElement("canvas");
+  const groups=L.layerGroup();
+  const highway=$("tHighway").parentElement.lastChild, legend=$("lgHighway");
+  const oldLegend=legend.innerHTML;
+  const renderers={};
+  function setup(){
+    started=true;
+    map.createPane("cleanDots").style.zIndex=580;
+    for(const [pane,z] of [["cleanRoad",402],["cleanRail",404],["cleanNames",590]]){
+      Object.assign(map.createPane(pane).style,{zIndex:z,pointerEvents:"none"});
+      if(z!==590) renderers[pane]=L.canvas({pane,padding:.25}).addTo(map);
+    }
+    const loading=[];
+    function optional(url){
+      const script=document.createElement("script");
+      script.src=url+"?v="+(url==="rail_kr.js" ? "2026-12-30" : Date.now());
+      loading.push(new Promise(resolve=>{
+        script.onload=()=>{ index=null; schedule(); resolve(); };
+        script.onerror=()=>resolve();
+      }));
+      document.head.append(script);
+    }
+    const region=window.__JIMEOK_REGION__;
+    if(!window.RAIL_KR) optional("rail_kr.js");
+    if(region && !railCenter && !window.ROADS_DATA){
+      optional(`regions/${encodeURIComponent(region)}/roads.js`);
+    }
+    const font=document.createElement("link");
+    font.rel="stylesheet";
+    font.href="https://cdn.jsdelivr.net/gh/toss/tossface/dist/tossface.css";
+    loading.push(new Promise(resolve=>{
+      font.onerror=()=>resolve();
+      font.onload=async()=>{
+        try {
+          const faces=await document.fonts.load('16px "Tossface"',"🏫🚇🚄🚍🛍🏥🏛🌳⛰🏟🛣");
+          icons=faces.length>0 && faces.every(face=>face.status==="loaded");
+        } catch { icons=false; }
+        schedule();
+        resolve();
+      };
+    }));
+    document.head.append(font);
+    window.cleanMapReady=Promise.all(loading);
+    document.fonts.ready.then(schedule);
+    map.on("moveend",schedule);
+    const controls=new ResizeObserver(schedule);
+    for(const node of document.querySelectorAll("#map .legend,#reportOverlay,#reportToast,#basemapCtl")) controls.observe(node);
+    for(const id of ["tSubway","tHighway","iSchool","iDept","iGov","iStadium","vSimple","vInfra","showApt","showDistrict","showSido","showSgg","showEmd"]) $(id).addEventListener("change",schedule);
+    for(const id of ["szIcon","szLabel"]) $(id).addEventListener("input",schedule);
+  }
+  function schedule(){
+    if(baseKey==="clean" && !frame) frame=requestAnimationFrame(()=>{ frame=0; render(); });
+  }
+  function switchBase(){
+    const active=baseKey==="clean";
+    if(active && !started) setup();
+    syncPriceDotPane();
+    highway.nodeValue=active ? " 큰길" : " 고속도로";
+    legend.innerHTML=active ? '<span class="ln" style="border-top-color:#A3A9AF;border-top-width:4px"></span> 큰길' : oldLegend;
+    legend.style.display=active ? "none" : "";
+    $("lgSubway").style.display="";
+    function toggle(layer,on){
+      if(layer && map.hasLayer(layer)!==on) on ? layer.addTo(map) : map.removeLayer(layer);
+    }
+    for(const [id,layer] of [["tHighway",highwayLayer],["tSubway",subwayLayer]]){
+      toggle(layer,!active && $(id).checked);
+    }
+    for(const [key,layer] of Object.entries(infraLayers)){
+      toggle(layer,!active && $("i"+key[0].toUpperCase()+key.slice(1)).checked);
+    }
+    if(!active) groups.clearLayers();
+    toggle(groups,active);
+    if(active) render();
+  }
+  function render(){
+    if(!started || baseKey!=="clean") return;
+    try { return draw(); }
+    catch(error) { console.warn("깔끔 지도 그리기 실패",error); }
+  }
+  function draw(){
+    const start=performance.now();
+    const z=map.getZoom(), far=z<=12;
+    const data=window.RAIL_KR || {};
+    if(!index){
+      const roads=window.ROADS_DATA?.roads || [];
+      index={
+        roads:cleanSegments(roads).sort((a,b)=>b.item.r-a.item.r),
+        names:cleanSegments(roads,"lp"),
+        rail:cleanSegments(window.RAIL_KR?.rail),
+        subway:cleanSegments(data.lines)
+      };
+    }
+    legend.style.display=index.roads.length && $("tHighway").checked ? "" : "none";
+    $("lgSubway").style.display=data.lines?.length && $("tSubway").checked ? "" : "none";
+    groups.clearLayers();
+    const scale=z<=11?.45:z<=12?.6:z<=13?.8:z<16?1:z<17?1.15:1.3;
+    const bounds=map.getBounds().pad(.2);
+    const visible=seg=>bounds.intersects(seg.bounds);
+    const paths=[];
+    function stroke(pane,path,color,width,dashes){
+      L.polyline(path,{pane,renderer:renderers[pane],interactive:false,color,weight:width*scale,
+        dashArray:dashes,lineCap:dashes?"butt":"round",smoothFactor:.4}).addTo(groups);
+    }
+    if(!far && $("tHighway").checked){
+      for(const {item,part} of index.roads.filter(visible)){
+        stroke("cleanRoad",part,["#8E959C","#A3A9AF","#B4B9BE","#B4B9BE"][item.r],[6,4.6,4,4][item.r]);
+      }
+    }
+    if($("tSubway").checked){
+      // 96점씩 자른 조각이 아니라 원래 철길 한 가닥 전체 길이로 판정한다.
+      const longEnough=new Map();
+      for(const {path,part} of index.rail.filter(visible)){
+        if(far && !longEnough.has(path)){
+          let length=0,prev=map.project(path[0],z);
+          for(let i=1;i<path.length && length<40;i++){
+            const next=map.project(path[i],z);
+            length+=prev.distanceTo(next);
+            prev=next;
+          }
+          longEnough.set(path,length>=40);
+        }
+        if(far && !longEnough.get(path)) continue;
+        stroke("cleanRail",part,"#2B2F33",4.4);
+        stroke("cleanRail",part,"#fff",2.4,`${7*scale} ${5*scale}`);
+      }
+      for(const {item,part,offset} of index.subway.filter(visible)){
+        const path=offset ? trOffsetSeg(part,offset,6*scale) : part;
+        stroke("cleanRail",path,item.c,6);
+        paths.push({item,part:path});
+      }
+      if(z>11) for(const {part} of paths) stroke("cleanRail",part,"#fff",1.8);
+    }
+    const roads=!far && $("tHighway").checked ? index.names.filter(visible) : [];
+    const boxes=cleanLabels(data,paths,roads,z,scale,icons,groups,canvas);
+    return {boxes,ms:performance.now()-start};
+  }
+  return {switchBase,render,schedule};
+}
+
 // ── 교통 레이어 ───────────────────────────────────────────
 function drawTransit(){
   const T = window.TRANSIT_DATA;
@@ -1605,10 +2070,10 @@ function drawTransit(){
     L.marker([st.lat, st.lng], { icon: stationIcon(lines, st.name) })
       .addTo(subwayLayer);
   });
-  highwayLayer.addTo(map);
-  subwayLayer.addTo(map);
-  $("tSubway").addEventListener("change", e => e.target.checked ? subwayLayer.addTo(map) : map.removeLayer(subwayLayer));
-  $("tHighway").addEventListener("change", e => e.target.checked ? highwayLayer.addTo(map) : map.removeLayer(highwayLayer));
+  if(baseKey!=="clean") highwayLayer.addTo(map);
+  if(baseKey!=="clean") subwayLayer.addTo(map);
+  $("tSubway").addEventListener("change", e => baseKey!=="clean" && e.target.checked ? subwayLayer.addTo(map) : map.removeLayer(subwayLayer));
+  $("tHighway").addEventListener("change", e => baseKey!=="clean" && e.target.checked ? highwayLayer.addTo(map) : map.removeLayer(highwayLayer));
 }
 
 // ── 인프라 아이콘 (학교 / 생활편의 / 관공서) ──────────────
@@ -1678,12 +2143,12 @@ function drawInfra(){
       mk.on("click", () => lg.removeLayer(mk));
       mk.addTo(lg);
     });
-    if($(grp.toggle).checked) lg.addTo(map);   // 현재 토글 상태 존중 (재빌드 시 꺼진 그룹 강제표시 방지)
+    if(baseKey!=="clean" && $(grp.toggle).checked) lg.addTo(map);   // 현재 토글 상태 존중 (재빌드 시 꺼진 그룹 강제표시 방지)
     infraLayers[grp.key] = lg;
     if(!infraWired){
       $(grp.toggle).addEventListener("change", e => {
         const l = infraLayers[grp.key]; if(!l) return;
-        e.target.checked ? l.addTo(map) : map.removeLayer(l);
+        baseKey!=="clean" && e.target.checked ? l.addTo(map) : map.removeLayer(l);
       });
     }
   });
@@ -1783,6 +2248,7 @@ function render(){
   $("legendNote").textContent = dealMode() === "jeonse"
     ? "숫자 = 전용 평당 보증금(만원) · 전세만"
     : "숫자 = 전용 평당가(만원)";
+  if(railCenter && !D.trades.length && !RENTS.length) $("legendNote").textContent = "이 지역은 거래 자료가 없습니다";
   layoutApt();
   applyZoomClass();
 }
@@ -1792,7 +2258,7 @@ function layoutApt(){
   if(!aptLayer) return;
   aptLayer.clearLayers();
   markers = [];
-  if(map.getZoom() <= CLUSTER_ZOOM) renderClusters();
+  if(map.getZoom() <= CLUSTER_ZOOM) { renderClusters(); cleanMap?.schedule(); }
   else { renderIndividual(); declutterLabels(); }   // Leaflet은 addTo 시 위치를 동기 적용 → 바로 측정 가능
 }
 
@@ -1822,6 +2288,20 @@ function renderIndividual(){
   }
 }
 
+// 같은 마커 요소를 옮겨 클릭 연결은 유지한다. 묶음·사업지 등은 markers에 없다.
+function syncPriceDotPane(){
+  const dots=map.getPane("cleanDots");
+  if(!dots) return;
+  const normal=map.getPane("markerPane");
+  for(const marker of markers){
+    const el=marker.getElement();
+    if(!el) continue;
+    const small=baseKey==="clean" && el.querySelector(".aptmarker.collapsed,.aptmarker.mk-dot");
+    const pane=small ? dots : normal;
+    if(el.parentNode!==pane) pane.appendChild(el);
+  }
+}
+
 // 화면에서 겹치는 가격 라벨은 점(•)으로 — 사업지 가까운 단지·고가 단지 라벨 우선 유지
 function declutterLabels(){
   const items = [];
@@ -1841,6 +2321,8 @@ function declutterLabels(){
     if(hit) it.badge.classList.add("collapsed");
     else placed.push(box);
   }
+  if(baseKey==="clean") syncPriceDotPane();
+  cleanMap?.schedule();
 }
 
 // 줌아웃: 픽셀 그리드로 단지를 묶어 "N단지·평균가" 풍선 1개
@@ -1933,7 +2415,7 @@ function setReportMode(on){
     const bm = BASEMAPS[baseKey];
     if(bm && !bm.cors){
       hideCapSwitch();
-      showToast("캡처는 표준·다크·미니멀·위성에서만");
+      showToast("캡처는 깔끔·표준·다크·미니멀·위성에서만");
       suggestCapSwitch();
       return;
     }
@@ -1949,6 +2431,7 @@ function setReportMode(on){
     hideCapSwitch();
   }
   document.body.classList.toggle("report-mode", on);
+  cleanMap?.schedule();
   if(on){
     const jeonse = dealMode() === "jeonse";
     // 2026-08-25 — 헤드리스 캡처용 라벨 주입. `?region=` 번들은 meta.region 이 코드(11110)이고
@@ -1985,7 +2468,7 @@ function setReportMode(on){
     }
     $("roLegend").innerHTML = legendHtml;
     // 캡처 오버레이 강화 (스펙 v3 §5·§7): 출처 각주 + 경쟁단지 번호 범례(선택 순서·미선택 시 생략)
-    $("roSrc").textContent = `출처: 국토교통부 실거래가 (기준 ${D.meta.generated_at || ""})`;
+    $("roSrc").textContent = `출처: 국토교통부 실거래가 (기준 ${D.meta.generated_at || ""})` + (baseKey==="clean" ? " · "+BASEMAPS.clean.attr : "");
     $("roCmp").style.display = competitors.length ? "" : "none";
     $("roCmp").innerHTML = competitors.length
       ? `<span class="r-cmp-t">경쟁단지</span>` + [...competitors].sort((a,b) => a.order - b.order).map(c =>

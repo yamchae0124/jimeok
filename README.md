@@ -48,6 +48,8 @@ Pages에 올립니다. 빌드 단계가 없으므로 CI에서 외부 API를 호�
 
 ## 데이터 출처
 
+처음 열리는 **깔끔** 탭은 옅은 CARTO 바탕에 지하철 노선과 역 이름, 철길, 자료가 있는 지역의 큰길과 길 이름을 표시합니다. `rail_kr.js`와 지역별 `roads.js`는 OpenStreetMap 파생 자료이며 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)로 제공됩니다(© OpenStreetMap contributors · © CARTO). 아이콘은 토스페이스(© 토스팀) 글꼴을 CDN에서 불러오며, 글꼴에는 [토스페이스 라이선스](https://toss.im/tossface)가 적용됩니다.
+
 - **국토교통부 아파트 매매 실거래가** (공공데이터포털 RTMSDataSvcAptTradeDev)
 - 평당가는 전용면적 기준. 신고지연으로 최근 1~2개월은 비어 있을 수 있고, 해제(취소) 거래는 제외됩니다.
 - 인프라 레이어는 카카오 로컬 API, 교통 레이어는 OSM 데이터를 사용합니다.
