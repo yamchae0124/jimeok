@@ -40,7 +40,7 @@ jobs:
           mkdir -p site
 
           # 뷰어(정본) + 허브 + export 모듈 + vendor 라이브러리
-          cp map_leaflet.html index.html exporter.js site/
+          cp map_leaflet.html index.html exporter.js rail_kr.js site/
           cp -R vendor site/
 
           # demo/* → 루트 이름으로 복사 (데모가 배포판 루트 모드)
@@ -50,6 +50,7 @@ jobs:
             [ "$base" = "README.md" ] && continue
             cp -f "$f" "site/$base"
           done
+          : > site/roads.js
 
           # 지역 번들 전부 (index.json + regions/<lawd>/map_data.js × 20)
           cp -R regions site/
